@@ -19,7 +19,12 @@
 // 
 //////////////////////////////////////////////////////////////////////////////////
 
-module DES_Test(
+module DES_Test #(
+    parameter [63:0] KEY = 64'h133457799BBCDFF1,
+    parameter [63:0] PLAINTEXT = 64'h37A593FB5C1CAC09,
+    parameter integer CLOCK_FREQ = 100_000_000,
+    parameter integer BAUD_RATE = 9600
+) (
     input        clk,             // System clock
     input        rst,             // Reset signal
     input        start,           // Start signal for encryption/decryption
@@ -27,13 +32,14 @@ module DES_Test(
     output       tx_done          // Signal indicating UART transmission is done
 );
 
-    // Hardcoded key (64-bit DES key)
-    reg [63:0] key = 64'h133457799BBCDFF1;  // Example hardcoded key
+    wire [63:0] key = KEY;
+    wire [63:0] plaintext = PLAINTEXT;
 
-    // Hardcoded plaintext (64-bit)
-    reg [63:0] plaintext = 64'h37A593FB5C1CAC09;  // Example hardcoded plaintext
-    //reg [63:0] plaintext = 64'h0123456789ABCDEF;  // Example hardcoded plaintext
-
+    // Synchronize the board switch and start once per rising edge.
+    (* ASYNC_REG = "TRUE" *) reg start_meta, start_sync;
+    reg start_prev;
+    reg running;
+    reg result_valid;
 
     // Internal signals
     reg [63:0] ciphertext;        // 64-bit ciphertext result
@@ -53,7 +59,7 @@ module DES_Test(
     wire      uart_ready;         // UART ready for the next byte
     reg [7:0] char_count;         // Character counter for UART transmission
     reg [1:0] state;              // FSM state
-    localparam [1:0] IDLE = 2'b00, SEND_CHAR = 2'b01, WAIT_READY = 2'b10;
+    localparam [1:0] IDLE = 2'b00, SEND_CHAR = 2'b01, WAIT_READY = 2'b10, WAIT_ACCEPT = 2'b11;
 
     // Registers to hold the key, plaintext, ciphertext, and decrypted text for transmission
     reg [63:0] key_reg;
@@ -102,7 +108,7 @@ module DES_Test(
     );
 
     // UART Transmitter
-    UART_TX uart_tx_inst (
+    UART_TX #(.CLOCK_FREQ(CLOCK_FREQ), .BAUD_RATE(BAUD_RATE)) uart_tx_inst (
         .clk(clk),
         .rst(rst),
         .tx_data(uart_data),        // 8-bit data to transmit
@@ -125,6 +131,11 @@ module DES_Test(
     always @(posedge clk) begin
         if (rst) begin
             // Reset all registers
+            start_meta <= 0;
+            start_sync <= 0;
+            start_prev <= 0;
+            running <= 0;
+            result_valid <= 0;
             left <= 32'b0;
             right <= 32'b0;
             round_counter <= 0;
@@ -140,155 +151,177 @@ module DES_Test(
             pre_output <= 64'b0;
             ciphertext <= 64'b0;
             decrypted_text <= 64'b0;
-        end else if (start) begin
-            if (round_counter == 0) begin
-                // Initial permutation
-                left <= initial_permuted[63:32];
-                right <= initial_permuted[31:0];
-                round_counter <= round_counter + 1;
-            end else if (round_counter <= 16) begin
-                // Perform one round of DES (16 rounds total)
-                left <= right;
-                right <= left ^ feistel_out;
-                round_counter <= round_counter + 1;
-            end else if (round_counter == 17) begin
-                // Swap halves after 16 rounds
-                pre_output <= {right, left}; // Swap halves
-                round_counter <= round_counter + 1;
-            end else if (round_counter == 18) begin
-                // Apply Final Permutation and store results
-                if (encrypt) begin
-                    ciphertext <= final_permuted;  // Store ciphertext
-                    cipher_reg <= final_permuted;  // For UART transmission
-                    encrypt <= 1'b0;               // Switch to decryption
-                    round_counter <= 0;            // Reset round counter
-                end else begin
-                    decrypted_text <= final_permuted;  // Store decrypted text
-                    decrypted_reg <= final_permuted;   // For UART transmission
-                    round_counter <= 0;
+        end else begin
+            start_meta <= start;
+            start_sync <= start_meta;
+            start_prev <= start_sync;
+            result_valid <= 0;
+
+            if (start_sync && !start_prev && !running &&
+                !result_valid && state == IDLE && uart_ready) begin
+                running <= 1;
+                encrypt <= 1;
+                round_counter <= 0;
+            end
+
+            if (running) begin
+                if (round_counter == 0) begin
+                    // Initial permutation
+                    left <= initial_permuted[63:32];
+                    right <= initial_permuted[31:0];
+                    round_counter <= round_counter + 1;
+                end else if (round_counter <= 16) begin
+                    // Perform one round of DES (16 rounds total)
+                    left <= right;
+                    right <= left ^ feistel_out;
+                    round_counter <= round_counter + 1;
+                end else if (round_counter == 17) begin
+                    // Swap halves after 16 rounds
+                    pre_output <= {right, left}; // Swap halves
+                    round_counter <= round_counter + 1;
+                end else if (round_counter == 18) begin
+                    // Apply Final Permutation and store results
+                    if (encrypt) begin
+                        ciphertext <= final_permuted;  // Store ciphertext
+                        encrypt <= 1'b0;               // Switch to decryption
+                        round_counter <= 0;            // Reset round counter
+                    end else begin
+                        decrypted_text <= final_permuted;  // Store decrypted text
+                        round_counter <= 0;
+                        running <= 0;
+                        result_valid <= 1;
+                    end
                 end
             end
-        end
 
-        // FSM to send the key, plaintext, ciphertext, and decrypted text as ASCII hex characters over UART
-        case (state)
-            IDLE: begin
-                if (uart_ready) begin
-                    if (char_count == 0) begin
+            // FSM to send the key, plaintext, ciphertext, and decrypted text as ASCII hex characters over UART
+            case (state)
+                IDLE: begin
+                    if (result_valid) begin
+                        // Snapshot only after both encryption and decryption finish.
                         key_reg <= key;
                         plain_reg <= plaintext;
                         cipher_reg <= ciphertext;
                         decrypted_reg <= decrypted_text;
+                        char_count <= 0;
+                        state <= SEND_CHAR;
                     end
-                    state <= SEND_CHAR;
                 end
-            end
 
-            SEND_CHAR: begin
-                uart_send <= 1;
-                if (char_count < 5) begin
-                    // Send "Key: " prefix
-                    case (char_count)
-                        0: uart_data <= "K";
-                        1: uart_data <= "e";
-                        2: uart_data <= "y";
-                        3: uart_data <= ":";
-                        4: uart_data <= " ";
-                    endcase
-                end else if (char_count >= 5 && char_count < 21) begin
-                    // Send key in ASCII hex (16 nibbles)
-                    uart_data <= nibble_to_ascii(key_reg[63:60]);
-                    key_reg <= {key_reg[59:0], 4'b0000};  // Shift left by 4 bits
-                end else if (char_count >= 21 && char_count < 33) begin
-                    // Send " PlainText: " prefix (12 characters)
-                    case (char_count - 21)
-                        0: uart_data <= " ";
-                        1: uart_data <= "P";
-                        2: uart_data <= "l";
-                        3: uart_data <= "a";
-                        4: uart_data <= "i";
-                        5: uart_data <= "n";
-                        6: uart_data <= "T";
-                        7: uart_data <= "e";
-                        8: uart_data <= "x";
-                        9: uart_data <= "t";
-                        10: uart_data <= ":";
-                        11: uart_data <= " ";
-                    endcase
-                end else if (char_count >= 33 && char_count < 49) begin
-                    // Send plaintext in ASCII hex (16 nibbles)
-                    uart_data <= nibble_to_ascii(plain_reg[63:60]); //extracts the most significant 4 bits and convert to the corresponding ASCII
-                    plain_reg <= {plain_reg[59:0], 4'b0000};  // Shift left by 4 bits
-                end else if (char_count >= 49 && char_count < 62) begin
-                    // Send " CipherText: " prefix (13 characters)
-                    case (char_count - 49)
-                        0: uart_data <= " ";
-                        1: uart_data <= "C";
-                        2: uart_data <= "i";
-                        3: uart_data <= "p";
-                        4: uart_data <= "h";
-                        5: uart_data <= "e";
-                        6: uart_data <= "r";
-                        7: uart_data <= "T";
-                        8: uart_data <= "e";
-                        9: uart_data <= "x";
-                        10: uart_data <= "t";
-                        11: uart_data <= ":";
-                        12: uart_data <= " ";
-                    endcase
-                end else if (char_count >= 62 && char_count < 78) begin
-                    // Send ciphertext in ASCII hex (16 nibbles)
-                    uart_data <= nibble_to_ascii(cipher_reg[63:60]);
-                    cipher_reg <= {cipher_reg[59:0], 4'b0000};  // Shift left by 4 bits
-                end else if (char_count >= 78 && char_count < 94) begin
-                    // Send " DecryptedText: " prefix (16 characters)
-                    case (char_count - 78)
-                        0: uart_data <= " ";
-                        1: uart_data <= "D";
-                        2: uart_data <= "e";
-                        3: uart_data <= "c";
-                        4: uart_data <= "r";
-                        5: uart_data <= "y";
-                        6: uart_data <= "p";
-                        7: uart_data <= "t";
-                        8: uart_data <= "e";
-                        9: uart_data <= "d";
-                        10: uart_data <= "T";
-                        11: uart_data <= "e";
-                        12: uart_data <= "x";
-                        13: uart_data <= "t";
-                        14: uart_data <= ":";
-                        15: uart_data <= " ";
-                    endcase
-                end else if (char_count >= 94 && char_count < 110) begin
-                    // Send decrypted text in ASCII hex (16 nibbles)
-                    uart_data <= nibble_to_ascii(decrypted_reg[63:60]);
-                    decrypted_reg <= {decrypted_reg[59:0], 4'b0000};  // Shift left by 4 bits
-                end else if (char_count == 110) begin
-                    uart_data <= 8'h0D;  // CR (Carriage Return)
-                end else if (char_count == 111) begin
-                    uart_data <= 8'h0A;  // LF (Line Feed)
-                end
-                state <= WAIT_READY;
-            end
-
-            WAIT_READY: begin
-                uart_send <= 0;
-                if (uart_ready) begin
-                    if (char_count == 111) begin
-                        char_count <= 0;  // Reset for next transmission
-                    end else begin
-                        char_count <= char_count + 1;
+                SEND_CHAR: begin
+                    uart_send <= 1;
+                    if (char_count < 5) begin
+                        // Send "Key: " prefix
+                        case (char_count)
+                            0: uart_data <= "K";
+                            1: uart_data <= "e";
+                            2: uart_data <= "y";
+                            3: uart_data <= ":";
+                            4: uart_data <= " ";
+                        endcase
+                    end else if (char_count >= 5 && char_count < 21) begin
+                        // Send key in ASCII hex (16 nibbles)
+                        uart_data <= nibble_to_ascii(key_reg[63:60]);
+                        key_reg <= {key_reg[59:0], 4'b0000};  // Shift left by 4 bits
+                    end else if (char_count >= 21 && char_count < 33) begin
+                        // Send " PlainText: " prefix (12 characters)
+                        case (char_count - 21)
+                            0: uart_data <= " ";
+                            1: uart_data <= "P";
+                            2: uart_data <= "l";
+                            3: uart_data <= "a";
+                            4: uart_data <= "i";
+                            5: uart_data <= "n";
+                            6: uart_data <= "T";
+                            7: uart_data <= "e";
+                            8: uart_data <= "x";
+                            9: uart_data <= "t";
+                            10: uart_data <= ":";
+                            11: uart_data <= " ";
+                        endcase
+                    end else if (char_count >= 33 && char_count < 49) begin
+                        // Send plaintext in ASCII hex (16 nibbles)
+                        uart_data <= nibble_to_ascii(plain_reg[63:60]); //extracts the most significant 4 bits and convert to the corresponding ASCII
+                        plain_reg <= {plain_reg[59:0], 4'b0000};  // Shift left by 4 bits
+                    end else if (char_count >= 49 && char_count < 62) begin
+                        // Send " CipherText: " prefix (13 characters)
+                        case (char_count - 49)
+                            0: uart_data <= " ";
+                            1: uart_data <= "C";
+                            2: uart_data <= "i";
+                            3: uart_data <= "p";
+                            4: uart_data <= "h";
+                            5: uart_data <= "e";
+                            6: uart_data <= "r";
+                            7: uart_data <= "T";
+                            8: uart_data <= "e";
+                            9: uart_data <= "x";
+                            10: uart_data <= "t";
+                            11: uart_data <= ":";
+                            12: uart_data <= " ";
+                        endcase
+                    end else if (char_count >= 62 && char_count < 78) begin
+                        // Send ciphertext in ASCII hex (16 nibbles)
+                        uart_data <= nibble_to_ascii(cipher_reg[63:60]);
+                        cipher_reg <= {cipher_reg[59:0], 4'b0000};  // Shift left by 4 bits
+                    end else if (char_count >= 78 && char_count < 94) begin
+                        // Send " DecryptedText: " prefix (16 characters)
+                        case (char_count - 78)
+                            0: uart_data <= " ";
+                            1: uart_data <= "D";
+                            2: uart_data <= "e";
+                            3: uart_data <= "c";
+                            4: uart_data <= "r";
+                            5: uart_data <= "y";
+                            6: uart_data <= "p";
+                            7: uart_data <= "t";
+                            8: uart_data <= "e";
+                            9: uart_data <= "d";
+                            10: uart_data <= "T";
+                            11: uart_data <= "e";
+                            12: uart_data <= "x";
+                            13: uart_data <= "t";
+                            14: uart_data <= ":";
+                            15: uart_data <= " ";
+                        endcase
+                    end else if (char_count >= 94 && char_count < 110) begin
+                        // Send decrypted text in ASCII hex (16 nibbles)
+                        uart_data <= nibble_to_ascii(decrypted_reg[63:60]);
+                        decrypted_reg <= {decrypted_reg[59:0], 4'b0000};  // Shift left by 4 bits
+                    end else if (char_count == 110) begin
+                        uart_data <= 8'h0D;  // CR (Carriage Return)
+                    end else if (char_count == 111) begin
+                        uart_data <= 8'h0A;  // LF (Line Feed)
                     end
-                    state <= IDLE;
+                    state <= WAIT_ACCEPT;
                 end
-            end
 
-            default: state <= IDLE;
-        endcase
+                WAIT_ACCEPT: begin
+                    uart_send <= 0;
+                    // ready is still high on the edge that accepts uart_send.
+                    // Wait until it goes low before waiting for completion.
+                    if (!uart_ready)
+                        state <= WAIT_READY;
+                end
+
+                WAIT_READY: begin
+                    if (uart_ready) begin
+                        if (char_count == 111) begin
+                            char_count <= 0;
+                            state <= IDLE;
+                        end else begin
+                            char_count <= char_count + 1;
+                            state <= SEND_CHAR;
+                        end
+                    end
+                end
+
+                default: state <= IDLE;
+            endcase
+        end
     end
 
-    assign tx_done = (char_count == 0);  // Transmission is done when char_count is reset
+    assign tx_done = !running && !result_valid && state == IDLE && uart_ready;
 endmodule
 
 

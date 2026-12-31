@@ -41,14 +41,14 @@ module des_key_schedule (
 
     // Permuted Choice 1 (PC-1)
     wire [55:0] key_56 = {
-        key[56], key[48], key[40], key[32], key[24], key[16], key[8],
-        key[0],  key[57], key[49], key[41], key[33], key[25], key[17],
-        key[9],  key[1],  key[58], key[50], key[42], key[34], key[26],
-        key[18], key[10], key[2],  key[59], key[51], key[43], key[35],
-        key[62], key[54], key[46], key[38], key[30], key[22], key[14],
-        key[6],  key[61], key[53], key[45], key[37], key[29], key[21],
-        key[13], key[5],  key[60], key[52], key[44], key[36], key[28],
-        key[20], key[12], key[4],  key[27], key[19], key[11], key[3]
+        key[7], key[15], key[23], key[31], key[39], key[47], key[55],
+        key[63],  key[6], key[14], key[22], key[30], key[38], key[46],
+        key[54],  key[62],  key[5], key[13], key[21], key[29], key[37],
+        key[45], key[53], key[61],  key[4], key[12], key[20], key[28],
+        key[1], key[9], key[17], key[25], key[33], key[41], key[49],
+        key[57],  key[2], key[10], key[18], key[26], key[34], key[42],
+        key[50], key[58],  key[3], key[11], key[19], key[27], key[35],
+        key[43], key[51], key[59],  key[36], key[44], key[52], key[60]
     };
 
     // Split the key into left and right halves
@@ -144,14 +144,14 @@ module des_key_schedule (
         begin
             CD = {C_in, D_in};
             permuted_choice_2 = {
-                CD[13], CD[16], CD[10], CD[23], CD[0],  CD[4],
-                CD[2],  CD[27], CD[14], CD[5],  CD[20], CD[9],
-                CD[22], CD[18], CD[11], CD[3],  CD[25], CD[7],
-                CD[15], CD[6],  CD[26], CD[19], CD[12], CD[1],
-                CD[40], CD[51], CD[30], CD[36], CD[46], CD[54],
-                CD[29], CD[39], CD[50], CD[44], CD[32], CD[47],
-                CD[43], CD[48], CD[38], CD[55], CD[33], CD[52],
-                CD[45], CD[41], CD[49], CD[35], CD[28], CD[31]
+                CD[42], CD[39], CD[45], CD[32], CD[55],  CD[51],
+                CD[53],  CD[28], CD[41], CD[50],  CD[35], CD[46],
+                CD[33], CD[37], CD[44], CD[52],  CD[30], CD[48],
+                CD[40], CD[49],  CD[29], CD[36], CD[43], CD[54],
+                CD[15], CD[4], CD[25], CD[19], CD[9], CD[1],
+                CD[26], CD[16], CD[5], CD[11], CD[23], CD[8],
+                CD[12], CD[7], CD[17], CD[0], CD[22], CD[3],
+                CD[10], CD[14], CD[6], CD[20], CD[27], CD[24]
             };
         end
     endfunction
